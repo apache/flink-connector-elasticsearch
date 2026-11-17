@@ -25,6 +25,7 @@ import org.apache.flink.annotation.Internal;
 import org.apache.flink.configuration.MemorySize;
 import org.apache.flink.configuration.ReadableConfig;
 import org.apache.flink.connector.base.DeliveryGuarantee;
+import org.apache.flink.connector.elasticsearch.sink.KafkaDlqConfig;
 import org.apache.flink.connector.elasticsearch.sink.VersionConflictPolicy;
 import org.apache.flink.table.api.ValidationException;
 
@@ -32,7 +33,9 @@ import org.apache.http.HttpHost;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Properties;
 import java.util.stream.Collectors;
 
 import static org.apache.flink.connector.elasticsearch.table.Elasticsearch8ConnectorOptions.BULK_FLUSH_INTERVAL_OPTION;
@@ -86,6 +89,28 @@ public class Elasticsearch8Configuration {
 
     public MemorySize getMaxRecordSize() {
         return config.get(MAX_RECORD_SIZE_OPTION);
+    }
+
+    public KafkaDlqConfig getDlqConfig() {
+        boolean enabled = config.get(Elasticsearch8ConnectorOptions.DLQ_ENABLED_OPTION);
+        String topic = config.get(Elasticsearch8ConnectorOptions.DLQ_TOPIC_OPTION);
+        Map<String, String> properties =
+                config.get(Elasticsearch8ConnectorOptions.DLQ_KAFKA_PROPERTIES_OPTION);
+        if (!enabled) {
+            if (topic != null || !properties.isEmpty()) {
+                throw new ValidationException(
+                        "sink.dlq.enabled must be true when DLQ options are specified");
+            }
+            return null;
+        }
+        Properties kafkaProperties = new Properties();
+        kafkaProperties.putAll(properties);
+        try {
+            return new KafkaDlqConfig(topic, kafkaProperties);
+        } catch (IllegalArgumentException error) {
+            throw new ValidationException(
+                    "Invalid sink.dlq configuration: " + error.getMessage(), error);
+        }
     }
 
     public int getRetryOnConflict() {

@@ -94,6 +94,13 @@ public class Elasticsearch8AsyncSinkBuilder<InputT>
 
     private SerializableSupplier<HostnameVerifier> sslHostnameVerifier;
 
+    private KafkaDlqConfig dlqConfig;
+
+    public Elasticsearch8AsyncSinkBuilder<InputT> setDlqConfig(KafkaDlqConfig dlqConfig) {
+        this.dlqConfig = dlqConfig;
+        return this;
+    }
+
     private VersionConflictPolicy versionConflictPolicy = VersionConflictPolicy.FAIL;
 
     public Elasticsearch8AsyncSinkBuilder<InputT> setVersionConflictPolicy(
@@ -269,7 +276,8 @@ public class Elasticsearch8AsyncSinkBuilder<InputT>
                 Optional.ofNullable(getMaxTimeInBufferMS()).orElse(DEFAULT_MAX_TIME_IN_BUFFER_MS),
                 Optional.ofNullable(getMaxRecordSizeInBytes()).orElse(DEFAULT_MAX_RECORD_SIZE_IN_B),
                 buildNetworkConfig(),
-                versionConflictPolicy);
+                versionConflictPolicy,
+                dlqConfig);
     }
 
     private OperationConverter<InputT> buildOperationConverter(

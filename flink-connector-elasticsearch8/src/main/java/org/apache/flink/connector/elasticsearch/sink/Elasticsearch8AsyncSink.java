@@ -48,6 +48,7 @@ public class Elasticsearch8AsyncSink<InputT> extends AsyncSinkBase<InputT, Opera
     @VisibleForTesting protected final NetworkConfig networkConfig;
 
     private final VersionConflictPolicy versionConflictPolicy;
+    private final KafkaDlqConfig dlqConfig;
 
     protected Elasticsearch8AsyncSink(
             ElementConverter<InputT, Operation> converter,
@@ -80,6 +81,30 @@ public class Elasticsearch8AsyncSink<InputT> extends AsyncSinkBase<InputT, Opera
             long maxRecordSizeInByte,
             NetworkConfig networkConfig,
             VersionConflictPolicy versionConflictPolicy) {
+        this(
+                converter,
+                maxBatchSize,
+                maxInFlightRequests,
+                maxBufferedRequests,
+                maxBatchSizeInBytes,
+                maxTimeInBufferMS,
+                maxRecordSizeInByte,
+                networkConfig,
+                versionConflictPolicy,
+                null);
+    }
+
+    protected Elasticsearch8AsyncSink(
+            ElementConverter<InputT, Operation> converter,
+            int maxBatchSize,
+            int maxInFlightRequests,
+            int maxBufferedRequests,
+            long maxBatchSizeInBytes,
+            long maxTimeInBufferMS,
+            long maxRecordSizeInByte,
+            NetworkConfig networkConfig,
+            VersionConflictPolicy versionConflictPolicy,
+            KafkaDlqConfig dlqConfig) {
         super(
                 converter,
                 maxBatchSize,
@@ -90,6 +115,7 @@ public class Elasticsearch8AsyncSink<InputT> extends AsyncSinkBase<InputT, Opera
                 maxRecordSizeInByte);
 
         this.networkConfig = networkConfig;
+        this.dlqConfig = dlqConfig;
         this.versionConflictPolicy = versionConflictPolicy;
     }
 
@@ -107,7 +133,8 @@ public class Elasticsearch8AsyncSink<InputT> extends AsyncSinkBase<InputT, Opera
                 getMaxRecordSizeInBytes(),
                 networkConfig,
                 Collections.emptyList(),
-                versionConflictPolicy);
+                versionConflictPolicy,
+                dlqConfig);
     }
 
     @Override
@@ -124,7 +151,8 @@ public class Elasticsearch8AsyncSink<InputT> extends AsyncSinkBase<InputT, Opera
                 getMaxRecordSizeInBytes(),
                 networkConfig,
                 recoveredState,
-                versionConflictPolicy);
+                versionConflictPolicy,
+                dlqConfig);
     }
 
     @Override

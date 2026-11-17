@@ -37,3 +37,5 @@ tools/flink-*
 tools/releasing/release
 tools/japicmp-output
 settings.json
+archunit-violations/
+dependency-reduced-pom*

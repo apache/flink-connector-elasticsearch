@@ -29,7 +29,9 @@ import org.apache.flink.connector.base.DeliveryGuarantee;
 import org.apache.flink.connector.elasticsearch.sink.VersionConflictPolicy;
 
 import java.time.Duration;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Base options for the Elasticsearch connector. Needs to be public so that the {@link
@@ -102,6 +104,22 @@ public class Elasticsearch8ConnectorOptions {
                     .memoryType()
                     .defaultValue(MemorySize.parse("1mb"))
                     .withDescription("Maximum serialized size of a single record");
+
+    public static final ConfigOption<Boolean> DLQ_ENABLED_OPTION =
+            ConfigOptions.key("sink.dlq.enabled")
+                    .booleanType()
+                    .defaultValue(false)
+                    .withDescription("Send permanent document failures to Kafka.");
+    public static final ConfigOption<String> DLQ_TOPIC_OPTION =
+            ConfigOptions.key("sink.dlq.topic")
+                    .stringType()
+                    .noDefaultValue()
+                    .withDescription("Kafka topic for failed documents.");
+    public static final ConfigOption<Map<String, String>> DLQ_KAFKA_PROPERTIES_OPTION =
+            ConfigOptions.key("sink.dlq.kafka.properties")
+                    .mapType()
+                    .defaultValue(Collections.emptyMap())
+                    .withDescription("Kafka producer properties including bootstrap.servers.");
 
     public static final ConfigOption<Integer> RETRY_ON_CONFLICT_OPTION =
             ConfigOptions.key("sink.retry-on-conflict")

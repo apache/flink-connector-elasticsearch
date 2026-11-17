@@ -48,8 +48,10 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
+import java.util.function.Consumer;
 
 import static org.apache.flink.util.Preconditions.checkNotNull;
 
@@ -82,6 +84,7 @@ public class Elasticsearch8AsyncWriter<InputT> extends AsyncSinkWriter<InputT, O
     private final VersionConflictPolicy versionConflictPolicy;
 
     private final OperationSerializer operationSerializer;
+    private final KafkaDlqPublisher dlqPublisher;
 
     public Elasticsearch8AsyncWriter(
             ElementConverter<InputT, Operation> elementConverter,
@@ -120,6 +123,62 @@ public class Elasticsearch8AsyncWriter<InputT> extends AsyncSinkWriter<InputT, O
             NetworkConfig networkConfig,
             Collection<BufferedRequestState<Operation>> state,
             VersionConflictPolicy versionConflictPolicy) {
+        this(
+                elementConverter,
+                context,
+                maxBatchSize,
+                maxInFlightRequests,
+                maxBufferedRequests,
+                maxBatchSizeInBytes,
+                maxTimeInBufferMS,
+                maxRecordSizeInBytes,
+                networkConfig,
+                state,
+                versionConflictPolicy,
+                (KafkaDlqConfig) null);
+    }
+
+    public Elasticsearch8AsyncWriter(
+            ElementConverter<InputT, Operation> elementConverter,
+            WriterInitContext context,
+            int maxBatchSize,
+            int maxInFlightRequests,
+            int maxBufferedRequests,
+            long maxBatchSizeInBytes,
+            long maxTimeInBufferMS,
+            long maxRecordSizeInBytes,
+            NetworkConfig networkConfig,
+            Collection<BufferedRequestState<Operation>> state,
+            VersionConflictPolicy versionConflictPolicy,
+            KafkaDlqConfig dlqConfig) {
+        this(
+                elementConverter,
+                context,
+                maxBatchSize,
+                maxInFlightRequests,
+                maxBufferedRequests,
+                maxBatchSizeInBytes,
+                maxTimeInBufferMS,
+                maxRecordSizeInBytes,
+                networkConfig,
+                state,
+                versionConflictPolicy,
+                dlqConfig == null ? null : new KafkaDlqPublisher(dlqConfig));
+    }
+
+    Elasticsearch8AsyncWriter(
+            ElementConverter<InputT, Operation> elementConverter,
+            WriterInitContext context,
+            int maxBatchSize,
+            int maxInFlightRequests,
+            int maxBufferedRequests,
+            long maxBatchSizeInBytes,
+            long maxTimeInBufferMS,
+            long maxRecordSizeInBytes,
+            NetworkConfig networkConfig,
+            Collection<BufferedRequestState<Operation>> state,
+            VersionConflictPolicy versionConflictPolicy,
+            KafkaDlqPublisher dlqPublisher) {
         super(
                 elementConverter,
                 context,
@@ -130,6 +189,8 @@ public class Elasticsearch8AsyncWriter<InputT> extends AsyncSinkWriter<InputT, O
                         .setMaxBufferedRequests(maxBufferedRequests)
                         .setMaxTimeInBufferMS(maxTimeInBufferMS)
                         .setMaxRecordSizeInBytes(maxRecordSizeInBytes)
+                        // Retrying on timeout could bypass an outstanding Kafka acknowledgement.
+                        .setFailOnTimeout(dlqPublisher != null)
                         .build(),
                 state);
 
@@ -144,6 +205,7 @@ public class Elasticsearch8AsyncWriter<InputT> extends AsyncSinkWriter<InputT, O
         this.numVersionConflictsIgnoredCounter = metricGroup.counter("numVersionConflictsIgnored");
         this.versionConflictPolicy = checkNotNull(versionConflictPolicy);
         this.operationSerializer = new OperationSerializer();
+        this.dlqPublisher = dlqPublisher;
     }
 
     @Override
@@ -160,13 +222,22 @@ public class Elasticsearch8AsyncWriter<InputT> extends AsyncSinkWriter<InputT, O
         esClient.bulk(br.build())
                 .whenComplete(
                         (response, error) -> {
-                            if (error != null) {
-                                handleFailedRequest(requestEntries, resultHandler, error);
-                            } else if (response.errors()) {
-                                handlePartiallyFailedRequest(
-                                        requestEntries, resultHandler, response);
-                            } else {
-                                handleSuccessfulRequest(resultHandler, response);
+                            try {
+                                if (error != null) {
+                                    handleFailedRequest(requestEntries, resultHandler, error);
+                                } else if (response.errors()) {
+                                    handlePartiallyFailedRequest(
+                                            requestEntries, resultHandler, response);
+                                } else {
+                                    handleSuccessfulRequest(resultHandler, response);
+                                }
+                            } catch (Exception callbackError) {
+                                getFatalExceptionCons()
+                                        .accept(
+                                                new FlinkRuntimeException(
+                                                        "Failed to handle Elasticsearch bulk response",
+                                                        callbackError));
+                                resultHandler.complete();
                             }
                         });
     }
@@ -202,7 +273,8 @@ public class Elasticsearch8AsyncWriter<InputT> extends AsyncSinkWriter<InputT, O
             BulkResponse response) {
         LOG.debug("The BulkRequest has failed partially. Response: {}", response);
         BulkFailureClassification failures =
-                classifyFailedResponse(requestEntries, response, versionConflictPolicy);
+                classifyFailedResponse(
+                        requestEntries, response, versionConflictPolicy, dlqPublisher != null);
         numRecordsOutErrorsCounter.inc(failures.failureCount);
         numRecordsSendPartialFailureCounter.inc(failures.retryableItems.size());
         numVersionConflictsIgnoredCounter.inc(failures.ignoredCount);
@@ -233,17 +305,56 @@ public class Elasticsearch8AsyncWriter<InputT> extends AsyncSinkWriter<InputT, O
                                             + failureSummary(failures.firstDeterministicFailure)));
             return;
         }
-        if (failures.retryableItems.isEmpty()) {
-            resultHandler.complete();
-        } else {
-            resultHandler.retryForEntries(failures.retryableItems);
+        CompletableFuture<?>[] acknowledgements =
+                new CompletableFuture<?>[failures.dlqItems.size()];
+        for (int i = 0; i < failures.dlqItems.size(); i++) {
+            acknowledgements[i] =
+                    dlqPublisher.send(failures.dlqItems.get(i), failures.dlqFailures.get(i));
         }
+        completeAfterDlq(
+                failures,
+                CompletableFuture.allOf(acknowledgements),
+                resultHandler,
+                getFatalExceptionCons());
+    }
+
+    static void completeAfterDlq(
+            BulkFailureClassification failures,
+            CompletableFuture<Void> acknowledgement,
+            ResultHandler<Operation> resultHandler,
+            Consumer<Exception> fatalError) {
+        acknowledgement.whenComplete(
+                (ignored, error) -> {
+                    if (error != null) {
+                        fatalError.accept(
+                                new FlinkRuntimeException(
+                                        "Failed to publish Elasticsearch document to Kafka DLQ",
+                                        error));
+                        resultHandler.complete();
+                    } else if (failures.retryableItems.isEmpty()) {
+                        resultHandler.complete();
+                    } else {
+                        resultHandler.retryForEntries(failures.retryableItems);
+                    }
+                });
     }
 
     static BulkFailureClassification classifyFailedResponse(
             List<Operation> requestEntries,
             BulkResponse response,
             VersionConflictPolicy versionConflictPolicy) {
+        return classifyFailedResponse(requestEntries, response, versionConflictPolicy, false);
+    }
+
+    static BulkFailureClassification classifyFailedResponse(
+            List<Operation> requestEntries,
+            BulkResponse response,
+            VersionConflictPolicy versionConflictPolicy,
+            boolean dlqEnabled) {
+        if (response.items().size() != requestEntries.size()) {
+            throw new IllegalStateException(
+                    "Elasticsearch bulk response item count does not match request");
+        }
         BulkFailureClassification failures = new BulkFailureClassification();
         for (int i = 0; i < response.items().size(); i++) {
             BulkResponseItem item = response.items().get(i);
@@ -266,6 +377,9 @@ public class Elasticsearch8AsyncWriter<InputT> extends AsyncSinkWriter<InputT, O
             }
             if (isTransientBulkFailure(item)) {
                 failures.retryableItems.add(requestEntries.get(i));
+            } else if (dlqEnabled && isDocumentFailure(item)) {
+                failures.dlqItems.add(requestEntries.get(i));
+                failures.dlqFailures.add(item);
             } else if (failures.firstDeterministicFailure == null) {
                 failures.firstDeterministicFailure = item;
             }
@@ -275,6 +389,8 @@ public class Elasticsearch8AsyncWriter<InputT> extends AsyncSinkWriter<InputT, O
 
     static final class BulkFailureClassification {
         final ArrayList<Operation> retryableItems = new ArrayList<>();
+        final ArrayList<Operation> dlqItems = new ArrayList<>();
+        final ArrayList<BulkResponseItem> dlqFailures = new ArrayList<>();
         BulkResponseItem firstFailedItem;
         BulkResponseItem firstDeterministicFailure;
         BulkResponseItem firstIgnoredFailure;
@@ -293,10 +409,25 @@ public class Elasticsearch8AsyncWriter<InputT> extends AsyncSinkWriter<InputT, O
                 item.error().reason());
     }
 
-    private static String failureSummary(BulkResponseItem item) {
+    static String failureSummary(BulkResponseItem item) {
         return String.format(
                 "index=%s, id=%s, httpStatus=%d, errorType=%s, reason=%s",
                 item.index(), item.id(), item.status(), item.error().type(), item.error().reason());
+    }
+
+    static boolean isDocumentFailure(BulkResponseItem item) {
+        if (item.status() != 400
+                || item.error() == null
+                || item.operationType() == OperationType.Delete) {
+            return false;
+        }
+        String type = item.error().type();
+        return "mapper_parsing_exception".equals(type)
+                || "document_parsing_exception".equals(type)
+                || "strict_dynamic_mapping_exception".equals(type)
+                || "parse_exception".equals(type)
+                || "json_parse_exception".equals(type)
+                || "script_exception".equals(type);
     }
 
     static boolean isTransientBulkFailure(BulkResponseItem item) {
@@ -360,11 +491,17 @@ public class Elasticsearch8AsyncWriter<InputT> extends AsyncSinkWriter<InputT, O
         if (!close) {
             close = true;
             try {
-                if (esClient != null && esClient._transport() != null) {
-                    esClient._transport().close();
+                if (dlqPublisher != null) {
+                    dlqPublisher.close();
                 }
-            } catch (IOException e) {
-                LOG.warn("Failed to close Elasticsearch transport during sink close", e);
+            } finally {
+                try {
+                    if (esClient != null && esClient._transport() != null) {
+                        esClient._transport().close();
+                    }
+                } catch (IOException e) {
+                    LOG.warn("Failed to close Elasticsearch transport during sink close", e);
+                }
             }
         }
     }

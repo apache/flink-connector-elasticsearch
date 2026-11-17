@@ -6,6 +6,7 @@ The Apache Software Foundation (http://www.apache.org/).
 
 This project bundles the following dependencies under the Apache Software License 2.0. (http://www.apache.org/licenses/LICENSE-2.0.txt)
 
+- org.apache.kafka:kafka-clients:4.1.2
 - co.elastic.clients:elasticsearch-java:8.12.1
 - com.fasterxml.jackson.core:jackson-annotations:2.15.3
 - com.fasterxml.jackson.core:jackson-core:2.15.3
@@ -26,3 +27,9 @@ See bundled license files for details.
 
 - jakarta.json:jakarta.json-api:2.0.2
 - org.eclipse.parsson:parsson:1.0.5
+
+Kafka compression dependencies bundled in this distribution:
+- com.github.luben:zstd-jni:1.5.6-10 (BSD 2-Clause license)
+- at.yawk.lz4:lz4-java:1.10.1 (Apache License 2.0)
+- org.xerial.snappy:snappy-java:1.1.10.7 (Apache License 2.0)
+See the license and notice resources bundled with these dependencies for native library licenses.

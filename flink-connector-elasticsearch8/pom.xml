@@ -44,6 +44,12 @@ under the License.
 
 	<dependencies>
 
+        <dependency>
+            <groupId>org.apache.kafka</groupId>
+            <artifactId>kafka-clients</artifactId>
+            <version>4.1.2</version>
+        </dependency>
+
 		<!-- Core -->
 		<dependency>
 			<groupId>org.apache.flink</groupId>

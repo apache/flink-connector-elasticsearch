@@ -132,6 +132,7 @@ public class ElasticSearch8AsyncDynamicSink extends AsyncDynamicTableSink<Operat
         builder.setMaxRecordSizeInBytes(config.getMaxRecordSize().getBytes());
         builder.setMaxTimeInBufferMS(config.getBulkFlushInterval());
         builder.setVersionConflictPolicy(config.getVersionConflictPolicy());
+        builder.setDlqConfig(config.getDlqConfig());
         builder.setElementConverter(
                 new RowDataElementConverter(
                         physicalRowDataType,

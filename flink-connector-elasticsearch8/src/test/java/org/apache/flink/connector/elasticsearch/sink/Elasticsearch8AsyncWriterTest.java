@@ -162,6 +162,169 @@ class Elasticsearch8AsyncWriterTest {
         assertThat(result.ignoredCount).isZero();
     }
 
+    @Test
+    void routesOnlyDocumentErrorsToDlqWhenEnabled() {
+        Operation bad = update("bad");
+        Operation busy = update("busy");
+        Operation denied = update("denied");
+        BulkResponseItem deniedItem = failedItem(403, "security_exception");
+        BulkResponse response =
+                new BulkResponse.Builder()
+                        .errors(true)
+                        .took(1)
+                        .items(
+                                failedItem(400, "document_parsing_exception"),
+                                failedItem(429, "es_rejected_execution_exception"),
+                                deniedItem)
+                        .build();
+        Elasticsearch8AsyncWriter.BulkFailureClassification result =
+                Elasticsearch8AsyncWriter.classifyFailedResponse(
+                        List.of(bad, busy, denied), response, VersionConflictPolicy.IGNORE, true);
+        assertThat(result.dlqItems).containsExactly(bad);
+        assertThat(result.dlqFailures).hasSize(1);
+        assertThat(result.retryableItems).containsExactly(busy);
+        assertThat(result.firstDeterministicFailure).isEqualTo(deniedItem);
+    }
+
+    @Test
+    void disabledDlqKeepsDocumentFailureFatal() {
+        BulkResponseItem bad = failedItem(400, "mapper_parsing_exception");
+        BulkResponse response = new BulkResponse.Builder().errors(true).took(1).items(bad).build();
+        var result =
+                Elasticsearch8AsyncWriter.classifyFailedResponse(
+                        List.of(update("bad")), response, VersionConflictPolicy.FAIL);
+        assertThat(result.firstDeterministicFailure).isEqualTo(bad);
+    }
+
+    @Test
+    void waitsForDlqBeforeReturningRetryableEntries() {
+        var failures = new Elasticsearch8AsyncWriter.BulkFailureClassification();
+        Operation busy = update("busy");
+        failures.retryableItems.add(busy);
+        java.util.concurrent.CompletableFuture<Void> ack =
+                new java.util.concurrent.CompletableFuture<>();
+        var handler = new RecordingResultHandler();
+        java.util.List<Exception> fatal = new java.util.ArrayList<>();
+        Elasticsearch8AsyncWriter.completeAfterDlq(failures, ack, handler, fatal::add);
+        assertThat(handler.completed).isFalse();
+        assertThat(handler.retries).isEmpty();
+        assertThat(fatal).isEmpty();
+        ack.complete(null);
+        assertThat(handler.retries).containsExactly(busy);
+        assertThat(fatal).isEmpty();
+    }
+
+    @Test
+    void kafkaFailureFailsWriterBeforeCompletingBatch() {
+        var failures = new Elasticsearch8AsyncWriter.BulkFailureClassification();
+        java.util.concurrent.CompletableFuture<Void> ack =
+                new java.util.concurrent.CompletableFuture<>();
+        var handler = new RecordingResultHandler();
+        java.util.List<Exception> fatal = new java.util.ArrayList<>();
+        Elasticsearch8AsyncWriter.completeAfterDlq(
+                failures,
+                ack,
+                handler,
+                error -> {
+                    assertThat(handler.completed).isFalse();
+                    fatal.add(error);
+                });
+        assertThat(handler.completed).isFalse();
+        ack.completeExceptionally(new IOException("Kafka unavailable"));
+        assertThat(fatal).hasSize(1);
+        assertThat(fatal.get(0)).hasMessageContaining("Kafka DLQ");
+        assertThat(handler.completed).isTrue();
+        assertThat(handler.retries).isEmpty();
+    }
+
+    private static class RecordingResultHandler
+            implements org.apache.flink.connector.base.sink.writer.ResultHandler<Operation> {
+        boolean completed;
+        java.util.List<Operation> retries = java.util.Collections.emptyList();
+
+        @Override
+        public void complete() {
+            completed = true;
+        }
+
+        @Override
+        public void retryForEntries(java.util.List<Operation> entries) {
+            retries = entries;
+        }
+    }
+
+    @Test
+    void documentErrorAllowlistExcludesOperationalAndUnknownErrors() {
+        for (String type :
+                List.of(
+                        "mapper_parsing_exception",
+                        "document_parsing_exception",
+                        "strict_dynamic_mapping_exception",
+                        "parse_exception",
+                        "json_parse_exception",
+                        "script_exception")) {
+            assertThat(Elasticsearch8AsyncWriter.isDocumentFailure(failedItem(400, type))).isTrue();
+        }
+        for (String type :
+                List.of(
+                        "security_exception",
+                        "index_not_found_exception",
+                        "illegal_argument_exception",
+                        "unknown_exception")) {
+            assertThat(Elasticsearch8AsyncWriter.isDocumentFailure(failedItem(400, type)))
+                    .isFalse();
+        }
+        assertThat(
+                        Elasticsearch8AsyncWriter.isDocumentFailure(
+                                failedItem(429, "mapper_parsing_exception")))
+                .isFalse();
+        var conflict =
+                failedItem(OperationType.Update, "id", 409, "version_conflict_engine_exception");
+        var response = new BulkResponse.Builder().errors(true).took(1).items(conflict).build();
+        assertThat(
+                        Elasticsearch8AsyncWriter.classifyFailedResponse(
+                                        List.of(update("id")),
+                                        response,
+                                        VersionConflictPolicy.FAIL,
+                                        true)
+                                .firstDeterministicFailure)
+                .isEqualTo(conflict);
+        assertThat(
+                        Elasticsearch8AsyncWriter.classifyFailedResponse(
+                                        List.of(update("id")),
+                                        response,
+                                        VersionConflictPolicy.IGNORE,
+                                        true)
+                                .dlqItems)
+                .isEmpty();
+    }
+
+    @Test
+    void mixedBulkRoutesOnlyTheFailedDocument() {
+        Operation good = update("good");
+        Operation bad = update("bad");
+        Operation busy = update("busy");
+        var response =
+                new BulkResponse.Builder()
+                        .errors(true)
+                        .took(1)
+                        .items(
+                                new BulkResponseItem.Builder()
+                                        .operationType(OperationType.Index)
+                                        .index("test-index")
+                                        .status(201)
+                                        .build(),
+                                failedItem(400, "mapper_parsing_exception"),
+                                failedItem(429, "es_rejected_execution_exception"))
+                        .build();
+        var failures =
+                Elasticsearch8AsyncWriter.classifyFailedResponse(
+                        List.of(good, bad, busy), response, VersionConflictPolicy.FAIL, true);
+        assertThat(failures.dlqItems).containsExactly(bad);
+        assertThat(failures.retryableItems).containsExactly(busy);
+        assertThat(failures.firstDeterministicFailure).isNull();
+    }
+
     private static Operation update(String id) {
         return new Operation(
                 new UpdateOperation.Builder<Map<String, String>, Map<String, String>>()

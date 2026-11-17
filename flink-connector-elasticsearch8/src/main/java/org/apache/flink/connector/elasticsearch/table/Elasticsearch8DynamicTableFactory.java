@@ -140,6 +140,7 @@ public class Elasticsearch8DynamicTableFactory extends AsyncDynamicTableSinkFact
     }
 
     void validateConfiguration(Elasticsearch8Configuration config) {
+        config.getDlqConfig(); // validate DLQ without creating a Kafka client
         config.getHosts(); // validate hosts
         validate(
                 config.getIndex().length() >= 1,
@@ -253,6 +254,9 @@ public class Elasticsearch8DynamicTableFactory extends AsyncDynamicTableSinkFact
                         MAX_RECORD_SIZE_OPTION,
                         RETRY_ON_CONFLICT_OPTION,
                         VERSION_CONFLICT_POLICY_OPTION,
+                        Elasticsearch8ConnectorOptions.DLQ_ENABLED_OPTION,
+                        Elasticsearch8ConnectorOptions.DLQ_TOPIC_OPTION,
+                        Elasticsearch8ConnectorOptions.DLQ_KAFKA_PROPERTIES_OPTION,
                         BULK_FLUSH_INTERVAL_OPTION,
                         CONNECTION_PATH_PREFIX_OPTION,
                         CONNECTION_REQUEST_TIMEOUT,
@@ -289,6 +293,9 @@ public class Elasticsearch8DynamicTableFactory extends AsyncDynamicTableSinkFact
                         MAX_RECORD_SIZE_OPTION,
                         RETRY_ON_CONFLICT_OPTION,
                         VERSION_CONFLICT_POLICY_OPTION,
+                        Elasticsearch8ConnectorOptions.DLQ_ENABLED_OPTION,
+                        Elasticsearch8ConnectorOptions.DLQ_TOPIC_OPTION,
+                        Elasticsearch8ConnectorOptions.DLQ_KAFKA_PROPERTIES_OPTION,
                         BULK_FLUSH_INTERVAL_OPTION,
                         CONNECTION_PATH_PREFIX_OPTION,
                         CONNECTION_REQUEST_TIMEOUT,

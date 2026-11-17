@@ -104,6 +104,10 @@ under the License.
 								</filter>
 							</filters>
 							<relocations>
+                                <relocation>
+                                    <pattern>org.apache.kafka</pattern>
+                                    <shadedPattern>org.apache.flink.elasticsearch8.shaded.org.apache.kafka</shadedPattern>
+                                </relocation>
 								<!-- Relocate everything that is bundled into this uber jar -->
 								<relocation>
 									<pattern>co.elastic.clients</pattern>

@@ -52,6 +52,56 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class Elasticsearch8DynamicTableFactoryTest {
 
     @Test
+    void validatesDlqConfigurationAndAcceptsKafkaProperties() {
+        var factory = new Elasticsearch8DynamicTableFactory();
+        assertThat(
+                        factory.createDynamicTableSink(
+                                context()
+                                        .withOption("connector", "elasticsearch-8")
+                                        .withOption("hosts", "http://localhost:9200")
+                                        .withOption("index", "test-index")
+                                        .withOption("sink.dlq.enabled", "true")
+                                        .withOption("sink.dlq.topic", "es-dlq")
+                                        .withOption(
+                                                "sink.dlq.kafka.properties.bootstrap.servers",
+                                                "localhost:9092")
+                                        .withOption("sink.dlq.kafka.properties.client.id", "es-dlq")
+                                        .build()))
+                .isInstanceOf(ElasticSearch8AsyncDynamicSink.class);
+        assertThatThrownBy(
+                        () ->
+                                factory.createDynamicTableSink(
+                                        context()
+                                                .withOption("connector", "elasticsearch-8")
+                                                .withOption("hosts", "http://localhost:9200")
+                                                .withOption("index", "test-index")
+                                                .withOption("sink.dlq.enabled", "true")
+                                                .build()))
+                .hasMessageContaining("DLQ topic");
+        assertThatThrownBy(
+                        () ->
+                                factory.createDynamicTableSink(
+                                        context()
+                                                .withOption("connector", "elasticsearch-8")
+                                                .withOption("hosts", "http://localhost:9200")
+                                                .withOption("index", "test-index")
+                                                .withOption("sink.dlq.enabled", "true")
+                                                .withOption("sink.dlq.topic", "es-dlq")
+                                                .build()))
+                .hasMessageContaining("bootstrap.servers");
+        assertThatThrownBy(
+                        () ->
+                                factory.createDynamicTableSink(
+                                        context()
+                                                .withOption("connector", "elasticsearch-8")
+                                                .withOption("hosts", "http://localhost:9200")
+                                                .withOption("index", "test-index")
+                                                .withOption("sink.dlq.topic", "es-dlq")
+                                                .build()))
+                .hasMessageContaining("sink.dlq.enabled");
+    }
+
+    @Test
     void configuredMaxRecordSizeIsPropagatedToRuntimeSink() {
         Elasticsearch8DynamicTableFactory factory = new Elasticsearch8DynamicTableFactory();
 
