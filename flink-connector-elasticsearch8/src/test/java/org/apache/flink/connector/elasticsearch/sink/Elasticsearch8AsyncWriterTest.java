@@ -248,6 +248,11 @@ class Elasticsearch8AsyncWriterTest {
         }
 
         @Override
+        public void completeExceptionally(Exception error) {
+            throw new AssertionError("Unexpected request failure", error);
+        }
+
+        @Override
         public void retryForEntries(java.util.List<Operation> entries) {
             retries = entries;
         }

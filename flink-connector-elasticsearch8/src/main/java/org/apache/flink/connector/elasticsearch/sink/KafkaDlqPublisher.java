@@ -107,6 +107,7 @@ final class KafkaDlqPublisher implements AutoCloseable {
             var payload = mapper.createObjectNode();
             payload.put("value", value);
             payload.put("error_message", Elasticsearch8AsyncWriter.failureSummary(failure));
+            payload.put("step", "destination_write");
             producer.send(
                     new ProducerRecord<>(topic, failure.id(), mapper.writeValueAsString(payload)),
                     (metadata, error) -> {

@@ -56,7 +56,8 @@ class KafkaDlqPublisherTest {
             assertThat(record.key()).isEqualTo("42");
             ObjectMapper mapper = new ObjectMapper();
             var json = mapper.readTree(record.value());
-            assertThat(json.size()).isEqualTo(2);
+            assertThat(json.size()).isEqualTo(3);
+            assertThat(json.get("step").asText()).isEqualTo("destination_write");
             assertThat(json.get("value").isTextual()).isTrue();
             assertThat(mapper.readTree(json.get("value").asText()).get("name").asText())
                     .isEqualTo(value);
