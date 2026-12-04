@@ -25,6 +25,7 @@ import org.apache.flink.annotation.Internal;
 import org.apache.flink.api.connector.sink2.SinkWriter;
 import org.apache.flink.api.connector.sink2.WriterInitContext;
 import org.apache.flink.connector.base.sink.writer.ElementConverter;
+import org.apache.flink.connector.elasticsearch.sink.RecordConversionException;
 import org.apache.flink.table.api.TableException;
 import org.apache.flink.table.data.RowData;
 import org.apache.flink.table.types.DataType;
@@ -69,38 +70,45 @@ public class RowDataElementConverter implements ElementConverter<RowData, BulkOp
     public BulkOperationVariant apply(RowData rowData, SinkWriter.Context context) {
         Map<String, Object> dataMap = rowDataToMapConverter.toMap(rowData);
 
-        BulkOperationVariant operation;
+        try {
+            BulkOperationVariant operation;
 
-        switch (rowData.getRowKind()) {
-            case INSERT:
-                operation =
-                        new IndexOperation.Builder<>()
-                                .index(indexGenerator.generate(rowData))
-                                .id(keyExtractor.apply(rowData))
-                                .document(dataMap)
-                                .build();
-                break;
-            case UPDATE_AFTER:
-                operation =
-                        new UpdateOperation.Builder<>()
-                                .index(indexGenerator.generate(rowData))
-                                .id(keyExtractor.apply(rowData))
-                                .retryOnConflict(retryOnConflict)
-                                .action(a -> a.doc(dataMap).docAsUpsert(true))
-                                .build();
-                break;
-            case UPDATE_BEFORE:
-            case DELETE:
-                operation =
-                        new DeleteOperation.Builder()
-                                .index(indexGenerator.generate(rowData))
-                                .id(keyExtractor.apply(rowData))
-                                .build();
-                break;
-            default:
-                throw new TableException("Unsupported message kind: " + rowData.getRowKind());
+            switch (rowData.getRowKind()) {
+                case INSERT:
+                    operation =
+                            new IndexOperation.Builder<>()
+                                    .index(indexGenerator.generate(rowData))
+                                    .id(keyExtractor.apply(rowData))
+                                    .document(dataMap)
+                                    .build();
+                    break;
+                case UPDATE_AFTER:
+                    operation =
+                            new UpdateOperation.Builder<>()
+                                    .index(indexGenerator.generate(rowData))
+                                    .id(keyExtractor.apply(rowData))
+                                    .retryOnConflict(retryOnConflict)
+                                    .action(a -> a.doc(dataMap).docAsUpsert(true))
+                                    .build();
+                    break;
+                case UPDATE_BEFORE:
+                case DELETE:
+                    operation =
+                            new DeleteOperation.Builder()
+                                    .index(indexGenerator.generate(rowData))
+                                    .id(keyExtractor.apply(rowData))
+                                    .build();
+                    break;
+                default:
+                    throw new TableException("Unsupported message kind: " + rowData.getRowKind());
+            }
+
+            return operation;
+        } catch (RuntimeException failure) {
+            if (failure instanceof RecordConversionException) {
+                throw failure;
+            }
+            throw new RecordConversionException(dataMap, rowData.getRowKind().name(), failure);
         }
-
-        return operation;
     }
 }

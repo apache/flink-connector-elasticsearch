@@ -22,10 +22,16 @@ import co.elastic.clients.elasticsearch.core.BulkResponse;
 import co.elastic.clients.elasticsearch.core.bulk.BulkResponseItem;
 import co.elastic.clients.elasticsearch.core.bulk.OperationType;
 import co.elastic.clients.elasticsearch.core.bulk.UpdateOperation;
+import org.apache.http.ConnectionClosedException;
+import org.apache.http.NoHttpResponseException;
 import org.junit.jupiter.api.Test;
+
+import javax.net.ssl.SSLException;
 
 import java.io.IOException;
 import java.net.ConnectException;
+import java.net.SocketException;
+import java.net.UnknownHostException;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletionException;
@@ -62,12 +68,75 @@ class Elasticsearch8AsyncWriterTest {
                 .isTrue();
         assertThat(
                         Elasticsearch8AsyncWriter.isTransientTransportFailure(
-                                new RuntimeException(new IOException("connection reset"))))
+                                new RuntimeException(new SocketException("connection reset"))))
+                .isTrue();
+        assertThat(
+                        Elasticsearch8AsyncWriter.isTransientTransportFailure(
+                                new NoHttpResponseException("ES closed connection")))
+                .isTrue();
+        assertThat(
+                        Elasticsearch8AsyncWriter.isTransientTransportFailure(
+                                new ConnectionClosedException("ES closed connection")))
                 .isTrue();
         assertThat(
                         Elasticsearch8AsyncWriter.isTransientTransportFailure(
                                 new IllegalArgumentException("invalid request")))
                 .isFalse();
+        assertThat(
+                        Elasticsearch8AsyncWriter.isTransientTransportFailure(
+                                new IOException("unclassified io failure")))
+                .isFalse();
+    }
+
+    @Test
+    void retriesSocketAndDnsFailuresButDoesNotRetryTlsFailures() {
+        assertThat(
+                        Elasticsearch8AsyncWriter.isTransientTransportFailure(
+                                new SocketException("connection reset")))
+                .isTrue();
+        assertThat(
+                        Elasticsearch8AsyncWriter.isTransientTransportFailure(
+                                new UnknownHostException("temporary dns failure")))
+                .isTrue();
+        assertThat(
+                        Elasticsearch8AsyncWriter.isTransientTransportFailure(
+                                new SSLException("certificate validation failed")))
+                .isFalse();
+        SocketException socketFailure = new SocketException("socket failed");
+        socketFailure.initCause(new SSLException("bad certificate"));
+        assertThat(Elasticsearch8AsyncWriter.isTransientTransportFailure(socketFailure)).isFalse();
+    }
+
+    @Test
+    void classifiesBulkFailuresByDisposition() {
+        assertThat(
+                        Elasticsearch8AsyncWriter.classifyBulkFailure(
+                                failedItem(429, "es_rejected_execution_exception"),
+                                VersionConflictPolicy.FAIL,
+                                true))
+                .isEqualTo(Elasticsearch8AsyncWriter.FailureDisposition.RETRY);
+        assertThat(
+                        Elasticsearch8AsyncWriter.classifyBulkFailure(
+                                failedItem(400, "mapper_parsing_exception"),
+                                VersionConflictPolicy.FAIL,
+                                true))
+                .isEqualTo(Elasticsearch8AsyncWriter.FailureDisposition.DEAD_LETTER);
+        assertThat(
+                        Elasticsearch8AsyncWriter.classifyBulkFailure(
+                                failedItem(403, "security_exception"),
+                                VersionConflictPolicy.FAIL,
+                                true))
+                .isEqualTo(Elasticsearch8AsyncWriter.FailureDisposition.FATAL);
+        assertThat(
+                        Elasticsearch8AsyncWriter.classifyBulkFailure(
+                                failedItem(
+                                        OperationType.Update,
+                                        "id",
+                                        409,
+                                        "version_conflict_engine_exception"),
+                                VersionConflictPolicy.IGNORE,
+                                true))
+                .isEqualTo(Elasticsearch8AsyncWriter.FailureDisposition.IGNORE);
     }
 
     @Test
@@ -204,14 +273,13 @@ class Elasticsearch8AsyncWriterTest {
         java.util.concurrent.CompletableFuture<Void> ack =
                 new java.util.concurrent.CompletableFuture<>();
         var handler = new RecordingResultHandler();
-        java.util.List<Exception> fatal = new java.util.ArrayList<>();
-        Elasticsearch8AsyncWriter.completeAfterDlq(failures, ack, handler, fatal::add);
+        Elasticsearch8AsyncWriter.completeAfterDlq(failures, ack, handler);
         assertThat(handler.completed).isFalse();
         assertThat(handler.retries).isEmpty();
-        assertThat(fatal).isEmpty();
+        assertThat(handler.failure).isNull();
         ack.complete(null);
         assertThat(handler.retries).containsExactly(busy);
-        assertThat(fatal).isEmpty();
+        assertThat(handler.failure).isNull();
     }
 
     @Test
@@ -220,26 +288,18 @@ class Elasticsearch8AsyncWriterTest {
         java.util.concurrent.CompletableFuture<Void> ack =
                 new java.util.concurrent.CompletableFuture<>();
         var handler = new RecordingResultHandler();
-        java.util.List<Exception> fatal = new java.util.ArrayList<>();
-        Elasticsearch8AsyncWriter.completeAfterDlq(
-                failures,
-                ack,
-                handler,
-                error -> {
-                    assertThat(handler.completed).isFalse();
-                    fatal.add(error);
-                });
+        Elasticsearch8AsyncWriter.completeAfterDlq(failures, ack, handler);
         assertThat(handler.completed).isFalse();
         ack.completeExceptionally(new IOException("Kafka unavailable"));
-        assertThat(fatal).hasSize(1);
-        assertThat(fatal.get(0)).hasMessageContaining("Kafka DLQ");
-        assertThat(handler.completed).isTrue();
+        assertThat(handler.failure).hasMessageContaining("Kafka DLQ");
+        assertThat(handler.completed).isFalse();
         assertThat(handler.retries).isEmpty();
     }
 
     private static class RecordingResultHandler
             implements org.apache.flink.connector.base.sink.writer.ResultHandler<Operation> {
         boolean completed;
+        Exception failure;
         java.util.List<Operation> retries = java.util.Collections.emptyList();
 
         @Override
@@ -249,7 +309,7 @@ class Elasticsearch8AsyncWriterTest {
 
         @Override
         public void completeExceptionally(Exception error) {
-            throw new AssertionError("Unexpected request failure", error);
+            failure = error;
         }
 
         @Override

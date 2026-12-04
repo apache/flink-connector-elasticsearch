@@ -316,7 +316,14 @@ public class Elasticsearch8AsyncSinkBuilder<InputT>
 
         @Override
         public Operation apply(T element, SinkWriter.Context context) {
-            return new Operation(converter.apply(element, context));
+            try {
+                return new Operation(converter.apply(element, context));
+            } catch (RecordConversionException failure) {
+                return Operation.conversionFailure(
+                        failure.getSourceDocument(),
+                        failure.getMessage(),
+                        failure.getSourceRowKind());
+            }
         }
     }
 }

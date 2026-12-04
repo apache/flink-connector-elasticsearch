@@ -24,6 +24,8 @@ package org.apache.flink.connector.elasticsearch.sink;
 import co.elastic.clients.elasticsearch.core.bulk.BulkOperationVariant;
 
 import java.io.Serializable;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Objects;
 
 /** A single stream element which contains a BulkOperationVariant. */
@@ -33,11 +35,69 @@ public class Operation implements Serializable {
     private final BulkOperationVariant bulkOperationVariant;
 
     public Operation(BulkOperationVariant bulkOperation) {
-        this.bulkOperationVariant = bulkOperation;
+        this.bulkOperationVariant = Objects.requireNonNull(bulkOperation);
+    }
+
+    public static Operation conversionFailure(
+            Map<String, Object> sourceDocument, String errorMessage) {
+        return conversionFailure(sourceDocument, errorMessage, null);
+    }
+
+    public static Operation conversionFailure(
+            Map<String, Object> sourceDocument, String errorMessage, String sourceRowKind) {
+        return new Operation(
+                new ConversionFailureVariant(sourceDocument, errorMessage, sourceRowKind));
     }
 
     public BulkOperationVariant getBulkOperationVariant() {
+        if (isConversionFailure()) {
+            throw new IllegalStateException("Conversion failure has no bulk operation");
+        }
         return bulkOperationVariant;
+    }
+
+    public boolean isConversionFailure() {
+        return bulkOperationVariant instanceof ConversionFailureVariant;
+    }
+
+    public Map<String, Object> getConversionFailureDocument() {
+        if (!isConversionFailure()) {
+            throw new IllegalStateException("Operation has no conversion failure");
+        }
+        return new LinkedHashMap<>(
+                ((ConversionFailureVariant) bulkOperationVariant).sourceDocument);
+    }
+
+    public String getConversionFailureMessage() {
+        if (!isConversionFailure()) {
+            throw new IllegalStateException("Operation has no conversion failure");
+        }
+        return ((ConversionFailureVariant) bulkOperationVariant).errorMessage;
+    }
+
+    public String getConversionFailureSourceRowKind() {
+        if (!isConversionFailure()) {
+            throw new IllegalStateException("Operation has no conversion failure");
+        }
+        return ((ConversionFailureVariant) bulkOperationVariant).sourceRowKind;
+    }
+
+    public String getConversionFailureAction() {
+        String rowKind = getConversionFailureSourceRowKind();
+        if (rowKind == null) {
+            return "conversion";
+        }
+        switch (rowKind) {
+            case "INSERT":
+                return "index";
+            case "UPDATE_AFTER":
+                return "update";
+            case "UPDATE_BEFORE":
+            case "DELETE":
+                return "delete";
+            default:
+                return "conversion";
+        }
     }
 
     @Override
@@ -48,5 +108,26 @@ public class Operation implements Serializable {
     @Override
     public String toString() {
         return "Operation{" + "bulkOperationVariant=" + bulkOperationVariant + '}';
+    }
+
+    private static final class ConversionFailureVariant
+            implements BulkOperationVariant, Serializable {
+        private static final long serialVersionUID = 1L;
+
+        private final Map<String, Object> sourceDocument;
+        private final String errorMessage;
+        private final String sourceRowKind;
+
+        private ConversionFailureVariant(
+                Map<String, Object> sourceDocument, String errorMessage, String sourceRowKind) {
+            this.sourceDocument = new LinkedHashMap<>(sourceDocument);
+            this.errorMessage = Objects.requireNonNull(errorMessage);
+            this.sourceRowKind = sourceRowKind;
+        }
+
+        @Override
+        public co.elastic.clients.elasticsearch.core.bulk.BulkOperation.Kind _bulkOperationKind() {
+            throw new IllegalStateException("Conversion failure has no bulk operation kind");
+        }
     }
 }

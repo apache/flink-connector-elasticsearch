@@ -332,28 +332,47 @@ Additional Kafka producer settings (including authentication, TLS and timeouts) 
 DLQ settings with `sink.dlq.enabled = false` are rejected to prevent accidental misconfiguration.
 The producer uses string serializers and forces `acks=all`.
 
-Each Kafka value is UTF-8 JSON with exactly two string fields:
+Each Kafka value is UTF-8 JSON with a versioned envelope. The legacy `value`, `error_message`, and
+`step` fields remain available; additional fields identify the failure stage and preserve enough
+information for a separate redrive consumer:
 
 ```json
-{"value":"{\"id\":\"123\",\"age\":\"bad\"}","error_message":"index=users, id=123, httpStatus=400, errorType=mapper_parsing_exception, reason=failed to parse age"}
+{"payload_version":1,"dlq_id":"...","stage":"destination_write","step":"destination_write","operation":"index","index":"users","id":"123","value":"{\"id\":\"123\",\"age\":\"bad\"}","operation_json":"{\"index\":{...}}","source_document":null,"http_status":400,"error_type":"mapper_parsing_exception","error_reason":"failed to parse age","error_message":"...","occurred_at":"..."}
 ```
 
 `value` contains the document sent to Elasticsearch, serialized as a string. For updates this is
-`doc`, or `upsert` when no `doc` exists. Kafka keys use the document ID when available.
-`error_message` includes index, ID, HTTP status, Elasticsearch error type and reason.
+`doc`, or `upsert` when no `doc` exists. `operation_json` contains the complete Elasticsearch bulk
+operation as newline-delimited JSON, including its metadata and action body, so scripts are retained
+even when `value` is null. `source_document` carries a document when failure happens while the
+connector constructs an operation. For conversion failures, `source_row_kind` preserves the
+original Flink changelog kind and `operation` describes the corresponding index, update or delete
+action when known. Kafka key and `dlq_id` use a deterministic hash of canonicalized failure content;
+a Flink replay can still publish a duplicate. `error_message` keeps
+the human-readable summary. Set `sink.dlq.value-field` to select a string field from the physical
+document as the `value`; without it the full document remains the value. A missing field or a
+non-string field fails the write to avoid silently losing payload data. Operations without a
+document have `value: null` when no field is configured, and cannot use `value-field`.
 
 Only HTTP 400 document-operation failures with these error types are eligible:
 `mapper_parsing_exception`, `document_parsing_exception`, `strict_dynamic_mapping_exception`,
 `parse_exception`, `json_parse_exception`, and `script_exception`.
-Unrecognized errors, authentication failures, missing indices or pipelines, conversion errors before
-bulk submission, and script-only or binary updates without an extractable document remain fatal.
-Delete operations are not routed to DLQ. Existing handling of 409 version conflicts is unchanged.
-HTTP 429 and other transient errors retain the existing retry behavior and never go to DLQ.
-Transport failure handling is unchanged. With DLQ enabled, exceeding the async writer request
-timeout fails the writer instead of requeuing the whole batch, so a pending Kafka acknowledgement
-cannot be bypassed by a successful Elasticsearch retry.
+Unrecognized errors, authentication failures, missing indices or pipelines remain fatal. Errors
+while constructing an individual Elasticsearch operation are sent to DLQ when a recoverable source
+document is available; failures before the connector can construct that document remain fatal.
+Script-only updates retain their full operation in `operation_json` and can be routed to DLQ.
+Delete-operation HTTP 400 failures remain fatal because delete operations are not part of the HTTP 400
+document-failure allowlist. Other delete failures use the same transient transport and response
+retry/fatal classification described below. Conversion-stage failures preserve whether the source changelog row was
+a delete. Existing handling of 409 version conflicts is unchanged. HTTP 429 and other transient
+responses are retried and never go to DLQ. Connection refused, reset, DNS, socket timeouts, and
+server-closed HTTP connections are retryable transport errors; TLS failures are fatal. With DLQ enabled, exceeding the async writer
+request timeout fails the writer instead of requeuing the whole batch, so a pending Kafka
+acknowledgement cannot be bypassed by a successful Elasticsearch retry.
 
-The sink waits for Kafka acknowledgements before completing the bulk request (or retrying transient
-items from that batch), so flushing for a checkpoint also waits for pending DLQ writes. Kafka send
-failures fail the writer. DLQ delivery is at least once: recovery can replay documents and produce
-duplicate DLQ records. There is no atomic transaction across Elasticsearch, Kafka and Flink.
+The producer defaults to three retries and a 120 second delivery timeout; explicit properties under
+`sink.dlq.kafka.properties.` override these defaults. The sink waits for Kafka acknowledgements
+before completing the bulk request (or retrying transient items from that batch), so flushing for a
+checkpoint also waits for pending DLQ writes. Kafka send failures fail the writer. DLQ delivery is
+at least once: recovery can replay documents and produce duplicate DLQ records. There is no atomic
+transaction across Elasticsearch, Kafka and Flink. The connector does not automatically redrive DLQ
+records; consumers should use `operation_json` and deduplicate by `dlq_id` where appropriate.

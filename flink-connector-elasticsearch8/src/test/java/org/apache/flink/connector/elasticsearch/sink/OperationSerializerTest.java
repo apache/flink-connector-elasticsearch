@@ -39,6 +39,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.util.Collections;
+import java.util.Map;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -114,5 +115,46 @@ public class OperationSerializerTest {
         assertThat(actualState.getBulkOperationVariant())
                 .usingRecursiveComparison(RecursiveComparisonConfiguration.builder().build())
                 .isEqualTo(expectedState.getBulkOperationVariant());
+    }
+
+    @Test
+    public void deserializesVersionOneBufferedOperationFixture() throws Exception {
+        String previousReleaseFixture =
+                "AQBjby5lbGFzdGljLmNsaWVudHMuZWxhc3RpY3NlYXJjaC5jb3JlLmJ1bGsuSW5kZXhPcGVyYXRpb+4BAWphdmEudXRpbC5JbW11dGFibGVDb2xsZWN0aW9ucyRNYXCxAgNhZ+UDYmHkAQJjby5lbGFzdGljLmNsaWVudHMudXRpbC5BcGlUeXBlSGVscGVyJEVtcHR5TWHwATSyAAB1c2Vy84AAgAAAAA==";
+        byte[] state = java.util.Base64.getDecoder().decode(previousReleaseFixture);
+
+        Operation restored =
+                new OperationSerializer()
+                        .deserialize(
+                                state.length, new DataInputStream(new ByteArrayInputStream(state)));
+
+        assertThat(restored.isConversionFailure()).isFalse();
+        assertThat(restored.getBulkOperationVariant()).isInstanceOf(IndexOperation.class);
+        assertThat(((IndexOperation<?>) restored.getBulkOperationVariant()).index())
+                .isEqualTo("users");
+        assertThat(((IndexOperation<?>) restored.getBulkOperationVariant()).id()).isEqualTo("42");
+    }
+
+    @Test
+    public void serializesConversionFailureAndItsSourceDocument() {
+        Operation expectedState =
+                Operation.conversionFailure(
+                        Map.of("id", 42, "value", "bad"), "invalid index expression", "DELETE");
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        new OperationSerializer().serialize(expectedState, new DataOutputStream(bytes));
+
+        Operation actualState =
+                new OperationSerializer()
+                        .deserialize(
+                                getRequestSize(expectedState),
+                                new DataInputStream(new ByteArrayInputStream(bytes.toByteArray())));
+
+        assertThat(actualState.isConversionFailure()).isTrue();
+        assertThat(actualState.getConversionFailureDocument())
+                .containsEntry("id", 42)
+                .containsEntry("value", "bad");
+        assertThat(actualState.getConversionFailureMessage()).isEqualTo("invalid index expression");
+        assertThat(actualState.getConversionFailureSourceRowKind()).isEqualTo("DELETE");
+        assertThat(actualState.getConversionFailureAction()).isEqualTo("delete");
     }
 }

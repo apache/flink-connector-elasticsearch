@@ -21,14 +21,35 @@
 
 package org.apache.flink.connector.elasticsearch.sink;
 
+import org.apache.flink.api.connector.sink2.SinkWriter;
+
 import co.elastic.clients.elasticsearch.core.bulk.DeleteOperation;
 import org.apache.http.HttpHost;
 import org.junit.jupiter.api.Test;
 
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.AssertionsForClassTypes.assertThatThrownBy;
 
 /** Tests for {@link Elasticsearch8AsyncSinkBuilder}. */
 public class Elasticsearch8AsyncSinkBuilderTest {
+    @Test
+    void operationConverterPreservesDocumentWhenOperationConstructionFails() {
+        Elasticsearch8AsyncSinkBuilder.OperationConverter<String> converter =
+                new Elasticsearch8AsyncSinkBuilder.OperationConverter<>(
+                        (value, context) -> {
+                            throw new RecordConversionException(
+                                    Map.of("raw", value), new IllegalArgumentException("bad id"));
+                        });
+
+        Operation result = converter.apply("source", (SinkWriter.Context) null);
+
+        assertThat(result.isConversionFailure()).isTrue();
+        assertThat(result.getConversionFailureDocument()).containsEntry("raw", "source");
+        assertThat(result.getConversionFailureMessage()).contains("bad id");
+    }
+
     @Test
     void testThrowExceptionIfElementConverterIsNotProvided() {
         assertThatThrownBy(
