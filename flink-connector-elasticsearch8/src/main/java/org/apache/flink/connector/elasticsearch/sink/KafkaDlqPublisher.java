@@ -36,21 +36,28 @@ import org.apache.kafka.common.serialization.StringSerializer;
 
 import java.io.StringWriter;
 import java.time.Duration;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
 /** Publishes failed documents and completes only after Kafka acknowledges the record. */
 @Internal
 final class KafkaDlqPublisher implements AutoCloseable {
     private final String topic;
+    private final String valueField;
     private final Producer<String, String> producer;
     private final ObjectMapper mapper = NetworkConfig.createObjectMapper();
     private final JacksonJsonpMapper jsonpMapper = new JacksonJsonpMapper(mapper);
 
     KafkaDlqPublisher(KafkaDlqConfig config) {
-        this(config.getTopic(), createProducer(config));
+        this(config.getTopic(), createProducer(config), config.getValueField());
     }
 
     KafkaDlqPublisher(String topic, Producer<String, String> producer) {
+        this(topic, producer, null);
+    }
+
+    KafkaDlqPublisher(String topic, Producer<String, String> producer, String valueField) {
+        this.valueField = valueField;
         this.topic = topic;
         this.producer = producer;
     }
@@ -95,7 +102,23 @@ final class KafkaDlqPublisher implements AutoCloseable {
                     throw new IllegalArgumentException("DLQ supports document operations only");
             }
             String value;
-            if (document instanceof JsonpSerializable) {
+            if (valueField != null) {
+                if (!(document instanceof Map)) {
+                    throw new IllegalArgumentException(
+                            "sink.dlq.value-field requires a Map document: " + valueField);
+                }
+                Map<?, ?> fields = (Map<?, ?>) document;
+                if (!fields.containsKey(valueField)) {
+                    throw new IllegalArgumentException(
+                            "DLQ value field is missing from document: " + valueField);
+                }
+                Object selected = fields.get(valueField);
+                if (selected != null && !(selected instanceof String)) {
+                    throw new IllegalArgumentException(
+                            "DLQ value field must contain a String or null: " + valueField);
+                }
+                value = (String) selected;
+            } else if (document instanceof JsonpSerializable) {
                 StringWriter out = new StringWriter();
                 try (var generator = jsonpMapper.jsonProvider().createGenerator(out)) {
                     ((JsonpSerializable) document).serialize(generator, jsonpMapper);

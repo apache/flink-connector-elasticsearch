@@ -29,6 +29,7 @@ import org.apache.kafka.clients.producer.MockProducer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.junit.jupiter.api.Test;
 
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Properties;
 
@@ -116,11 +117,65 @@ class KafkaDlqPublisherTest {
                 .hasMessageContaining("bootstrap.servers");
         properties.setProperty("bootstrap.servers", "localhost:9092");
         assertThatThrownBy(() -> new KafkaDlqConfig(" ", properties)).hasMessageContaining("topic");
-        KafkaDlqConfig config = new KafkaDlqConfig("dlq", properties);
+        assertThatThrownBy(() -> new KafkaDlqConfig("dlq", properties, " "))
+                .hasMessageContaining("value field");
+        KafkaDlqConfig config = new KafkaDlqConfig("dlq", properties, "source_payload");
+        assertThat(config.getValueField()).isEqualTo("source_payload");
+        assertThat(new KafkaDlqConfig("dlq", properties).getValueField()).isNull();
         properties.clear();
         config.getProperties().clear();
         assertThat(config.getProperties().getProperty("bootstrap.servers"))
                 .isEqualTo("localhost:9092");
+    }
+
+    @Test
+    void publishesSelectedFieldVerbatimAndPreservesNull() throws Exception {
+        MockProducer<String, String> producer =
+                new MockProducer<>(true, null, new StringSerializer(), new StringSerializer());
+        try (KafkaDlqPublisher publisher =
+                new KafkaDlqPublisher("dlq", producer, "source_payload")) {
+            Map<String, String> document = new HashMap<>();
+            String raw = "Tiếng Việt \"quoted\"\n{\"age\":\"bad\"}";
+            document.put("source_payload", raw);
+            document.put("other", "not selected");
+            var operation =
+                    new Operation(
+                            new IndexOperation.Builder<Map<String, String>>()
+                                    .index("users")
+                                    .document(document)
+                                    .build());
+            publisher.send(operation, failure()).join();
+            var mapper = new ObjectMapper();
+            var payload = mapper.readTree(producer.history().get(0).value());
+            assertThat(payload.get("value").asText()).isEqualTo(raw);
+            assertThat(payload.get("step").asText()).isEqualTo("destination_write");
+            assertThat(payload.get("error_message").asText()).contains("mapper_parsing_exception");
+            document.put("source_payload", null);
+            publisher.send(operation, failure()).join();
+            assertThat(mapper.readTree(producer.history().get(1).value()).get("value").isNull())
+                    .isTrue();
+        }
+    }
+
+    @Test
+    void rejectsInvalidSelectedFieldWithoutPublishing() {
+        MockProducer<String, String> producer =
+                new MockProducer<>(true, null, new StringSerializer(), new StringSerializer());
+        try (KafkaDlqPublisher publisher =
+                new KafkaDlqPublisher("dlq", producer, "source_payload")) {
+            for (Object document :
+                    new Object[] {Map.of("other", "value"), Map.of("source_payload", 42), "raw"}) {
+                var operation =
+                        new Operation(
+                                new IndexOperation.Builder<Object>()
+                                        .index("users")
+                                        .document(document)
+                                        .build());
+                assertThatThrownBy(() -> publisher.send(operation, failure()).join())
+                        .hasCauseInstanceOf(IllegalArgumentException.class);
+            }
+            assertThat(producer.history()).isEmpty();
+        }
     }
 
     private static BulkResponseItem failure() {

@@ -94,10 +94,11 @@ public class Elasticsearch8Configuration {
     public KafkaDlqConfig getDlqConfig() {
         boolean enabled = config.get(Elasticsearch8ConnectorOptions.DLQ_ENABLED_OPTION);
         String topic = config.get(Elasticsearch8ConnectorOptions.DLQ_TOPIC_OPTION);
+        String valueField = config.get(Elasticsearch8ConnectorOptions.DLQ_VALUE_FIELD_OPTION);
         Map<String, String> properties =
                 config.get(Elasticsearch8ConnectorOptions.DLQ_KAFKA_PROPERTIES_OPTION);
         if (!enabled) {
-            if (topic != null || !properties.isEmpty()) {
+            if (topic != null || valueField != null || !properties.isEmpty()) {
                 throw new ValidationException(
                         "sink.dlq.enabled must be true when DLQ options are specified");
             }
@@ -106,7 +107,7 @@ public class Elasticsearch8Configuration {
         Properties kafkaProperties = new Properties();
         kafkaProperties.putAll(properties);
         try {
-            return new KafkaDlqConfig(topic, kafkaProperties);
+            return new KafkaDlqConfig(topic, kafkaProperties, valueField);
         } catch (IllegalArgumentException error) {
             throw new ValidationException(
                     "Invalid sink.dlq configuration: " + error.getMessage(), error);

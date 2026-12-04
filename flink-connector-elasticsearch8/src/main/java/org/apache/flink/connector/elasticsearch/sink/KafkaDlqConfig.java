@@ -34,20 +34,33 @@ public final class KafkaDlqConfig implements Serializable {
     private static final long serialVersionUID = 1L;
     private final String topic;
     private final Properties properties;
+    private final String valueField;
 
     public KafkaDlqConfig(String topic, Properties properties) {
+        this(topic, properties, null);
+    }
+
+    public KafkaDlqConfig(String topic, Properties properties, String valueField) {
+        checkArgument(
+                valueField == null || !valueField.trim().isEmpty(),
+                "DLQ value field must not be empty");
         checkArgument(topic != null && !topic.trim().isEmpty(), "DLQ topic must not be empty");
         checkArgument(
                 properties != null
                         && !properties.getProperty("bootstrap.servers", "").trim().isEmpty(),
                 "DLQ Kafka properties must include bootstrap.servers");
         this.topic = topic;
+        this.valueField = valueField;
         this.properties = new Properties();
         this.properties.putAll(properties);
     }
 
     public String getTopic() {
         return topic;
+    }
+
+    public String getValueField() {
+        return valueField;
     }
 
     public Properties getProperties() {

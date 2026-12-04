@@ -115,6 +115,14 @@ public class Elasticsearch8ConnectorOptions {
                     .stringType()
                     .noDefaultValue()
                     .withDescription("Kafka topic for failed documents.");
+    public static final ConfigOption<String> DLQ_VALUE_FIELD_OPTION =
+            ConfigOptions.key("sink.dlq.value-field")
+                    .stringType()
+                    .noDefaultValue()
+                    .withDescription(
+                            "Top-level STRING column used as the Kafka DLQ value. "
+                                    + "If unset, the complete document is serialized as a JSON string. "
+                                    + "A null column value is published as JSON null.");
     public static final ConfigOption<Map<String, String>> DLQ_KAFKA_PROPERTIES_OPTION =
             ConfigOptions.key("sink.dlq.kafka.properties")
                     .mapType()

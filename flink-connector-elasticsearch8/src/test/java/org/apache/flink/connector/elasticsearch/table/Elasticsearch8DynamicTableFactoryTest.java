@@ -102,6 +102,54 @@ class Elasticsearch8DynamicTableFactoryTest {
     }
 
     @Test
+    void validatesDlqValueFieldAgainstPhysicalSchema() {
+        var factory = new Elasticsearch8DynamicTableFactory();
+        for (DataType type : List.of(DataTypes.STRING(), DataTypes.CHAR(20), DataTypes.INT())) {
+            var schema = ResolvedSchema.of(Column.physical("source_payload", type));
+            var context =
+                    context()
+                            .withSchema(schema)
+                            .withOption("connector", "elasticsearch-8")
+                            .withOption("hosts", "http://localhost:9200")
+                            .withOption("index", "test-index")
+                            .withOption("sink.dlq.enabled", "true")
+                            .withOption("sink.dlq.topic", "es-dlq")
+                            .withOption(
+                                    "sink.dlq.kafka.properties.bootstrap.servers", "localhost:9092")
+                            .withOption("sink.dlq.value-field", "source_payload")
+                            .build();
+            if (type.equals(DataTypes.INT())) {
+                assertThatThrownBy(() -> factory.createDynamicTableSink(context))
+                        .hasMessageContaining("sink.dlq.value-field")
+                        .hasMessageContaining("STRING");
+            } else {
+                assertThat(factory.createDynamicTableSink(context))
+                        .isInstanceOf(ElasticSearch8AsyncDynamicSink.class);
+            }
+        }
+        assertThatThrownBy(
+                        () ->
+                                factory.createDynamicTableSink(
+                                        context()
+                                                .withSchema(
+                                                        ResolvedSchema.of(
+                                                                Column.physical(
+                                                                        "other",
+                                                                        DataTypes.STRING())))
+                                                .withOption("connector", "elasticsearch-8")
+                                                .withOption("hosts", "http://localhost:9200")
+                                                .withOption("index", "test-index")
+                                                .withOption("sink.dlq.enabled", "true")
+                                                .withOption("sink.dlq.topic", "es-dlq")
+                                                .withOption(
+                                                        "sink.dlq.kafka.properties.bootstrap.servers",
+                                                        "localhost:9092")
+                                                .withOption("sink.dlq.value-field", "missing")
+                                                .build()))
+                .hasMessageContaining("physical column: missing");
+    }
+
+    @Test
     void configuredMaxRecordSizeIsPropagatedToRuntimeSink() {
         Elasticsearch8DynamicTableFactory factory = new Elasticsearch8DynamicTableFactory();
 

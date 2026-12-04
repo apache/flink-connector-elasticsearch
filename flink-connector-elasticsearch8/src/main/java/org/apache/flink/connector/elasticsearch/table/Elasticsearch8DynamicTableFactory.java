@@ -24,6 +24,7 @@ import org.apache.flink.api.common.serialization.SerializationSchema;
 import org.apache.flink.configuration.ConfigOption;
 import org.apache.flink.configuration.ReadableConfig;
 import org.apache.flink.connector.base.table.AsyncDynamicTableSinkFactory;
+import org.apache.flink.connector.elasticsearch.sink.KafkaDlqConfig;
 import org.apache.flink.table.api.ValidationException;
 import org.apache.flink.table.api.config.TableConfigOptions;
 import org.apache.flink.table.catalog.Column;
@@ -40,6 +41,7 @@ import org.apache.flink.table.factories.FactoryUtil;
 import org.apache.flink.table.factories.SerializationFormatFactory;
 import org.apache.flink.table.types.DataType;
 import org.apache.flink.table.types.logical.LogicalType;
+import org.apache.flink.table.types.logical.LogicalTypeRoot;
 import org.apache.flink.util.StringUtils;
 
 import java.time.ZoneId;
@@ -124,6 +126,25 @@ public class Elasticsearch8DynamicTableFactory extends AsyncDynamicTableSinkFact
         Elasticsearch8Configuration config = getConfiguration(helper);
         helper.validate();
         validateConfiguration(config);
+
+        KafkaDlqConfig dlqConfig = config.getDlqConfig();
+        if (dlqConfig != null && dlqConfig.getValueField() != null) {
+            String valueField = dlqConfig.getValueField();
+            Column column =
+                    context.getCatalogTable()
+                            .getResolvedSchema()
+                            .getColumn(valueField)
+                            .filter(Column::isPhysical)
+                            .orElseThrow(
+                                    () ->
+                                            new ValidationException(
+                                                    "sink.dlq.value-field must reference a physical column: "
+                                                            + valueField));
+            LogicalTypeRoot typeRoot = column.getDataType().getLogicalType().getTypeRoot();
+            validate(
+                    typeRoot == LogicalTypeRoot.CHAR || typeRoot == LogicalTypeRoot.VARCHAR,
+                    () -> "sink.dlq.value-field must reference a STRING column: " + valueField);
+        }
 
         return new ElasticSearch8AsyncDynamicSink.ElasticSearch8AsyncDynamicSinkBuilder()
                 .setConfig(config)
@@ -256,6 +277,7 @@ public class Elasticsearch8DynamicTableFactory extends AsyncDynamicTableSinkFact
                         VERSION_CONFLICT_POLICY_OPTION,
                         Elasticsearch8ConnectorOptions.DLQ_ENABLED_OPTION,
                         Elasticsearch8ConnectorOptions.DLQ_TOPIC_OPTION,
+                        Elasticsearch8ConnectorOptions.DLQ_VALUE_FIELD_OPTION,
                         Elasticsearch8ConnectorOptions.DLQ_KAFKA_PROPERTIES_OPTION,
                         BULK_FLUSH_INTERVAL_OPTION,
                         CONNECTION_PATH_PREFIX_OPTION,
@@ -295,6 +317,7 @@ public class Elasticsearch8DynamicTableFactory extends AsyncDynamicTableSinkFact
                         VERSION_CONFLICT_POLICY_OPTION,
                         Elasticsearch8ConnectorOptions.DLQ_ENABLED_OPTION,
                         Elasticsearch8ConnectorOptions.DLQ_TOPIC_OPTION,
+                        Elasticsearch8ConnectorOptions.DLQ_VALUE_FIELD_OPTION,
                         Elasticsearch8ConnectorOptions.DLQ_KAFKA_PROPERTIES_OPTION,
                         BULK_FLUSH_INTERVAL_OPTION,
                         CONNECTION_PATH_PREFIX_OPTION,
